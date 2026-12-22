@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tally vs Asset Compare</title>
+<style>
+:root{--ink:#17202a;--line:#d9e0e7;--soft:#f6f8fa;--blue:#1757c2;--ok:#e7f6ec;--warn:#fff4d6;--bad:#fde8e8}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font:14px/1.45 "Segoe UI",system-ui,sans-serif;padding:20px}
+h1{margin:0 0 4px;font-size:22px}
+p{margin:0 0 14px;color:#566373}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+label{display:block;font-weight:600;margin-bottom:4px}
+textarea{width:100%;height:150px;border:1px solid var(--line);border-radius:6px;padding:8px;font:12px Consolas,monospace;white-space:pre}
+.asset{margin-top:12px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+button{border:1px solid var(--blue);background:#fff;color:var(--blue);border-radius:6px;padding:8px 14px;cursor:pointer;font-weight:600}
+button.main,button.on{background:var(--blue);color:#fff}
+input,select{border:1px solid var(--line);border-radius:6px;padding:7px;background:#fff}
+#summary{border:1px solid var(--line);background:var(--soft);border-radius:6px;padding:12px;margin-bottom:10px;display:none}
+.wrap{overflow:auto;max-height:65vh;border:1px solid var(--line);border-radius:6px}
+table{border-collapse:collapse;width:100%;white-space:nowrap}
+th,td{border-bottom:1px solid var(--line);padding:6px 9px;text-align:left}
+th{position:sticky;top:0;background:var(--soft)}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+tr.ok{background:var(--ok)}tr.warn{background:var(--warn)}tr.bad{background:var(--bad)}
+@media(max-width:850px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<h1>Tally vs Asset compare</h1>
+<p>Excel / software la irundhu header oda copy panni paste pannunga, apram Compare click pannunga.</p>
+
+<div class="grid">
+  <div><label for="t1">Tally data 1 (OD)</label><textarea id="t1"></textarea></div>
+  <div><label for="t2">Tally data 2 (Current)</label><textarea id="t2"></textarea></div>
+  <div><label for="t3">Tally data 3 (Kotak)</label><textarea id="t3"></textarea></div>
+</div>
+<div class="asset"><label for="as">Asset Tracker: Trip Advance Payment Report</label><textarea id="as"></textarea></div>
+
+<div class="bar">
+  <button class="main" id="go">Compare</button>
+  <label for="days" style="margin:0">Date difference allowed (days)</label>
+  <input id="days" type="number" min="0" max="10" value="1" style="width:65px">
+  <button id="copy">Copy report for Sir</button>
+  <button id="csv">Download CSV</button>
+  <button id="clear">Clear</button>
+</div>
+
+<div id="summary"></div>
+<div class="bar" id="filters"></div>
+<div class="wrap"><table id="out"></table></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const VEH=/^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{4}$/;
+const clean=s=>(s||'').replace(/"/g,'').trim();
+const veh=s=>{const v=clean(s).toUpperCase().replace(/[^A-Z0-9]/g,'');return VEH.test(v)?v:''};
+const paise=s=>{const t=clean(s).replace(/[,₹\s]/g,'');return /^-?\d+(\.\d+)?$/.test(t)?Math.round(Math.abs(+t)*100):null};
+const money=p=>p==null?'':(p/100).toLocaleString('en-IN',{maximumFractionDigits:2});
+const day=s=>{const m=clean(s).match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);return m?Date.UTC(+m[3],m[2]-1,+m[1])/864e5:null};
+const dshow=d=>d==null?'':new Date(d*864e5).toISOString().slice(0,10).split('-').reverse().join('/');
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function source(s){
+  const u=clean(s).toUpperCase();
+  if(u.includes('KOTAK'))return 'KOTAK';
+  if(u.includes('AXIS')){
+    if(/CUR/.test(u))return 'AXIS CUR';
+    if(/OD|37/.test(u))return 'AXIS OD';
+  }
+  return u||'(blank)';
+}
+
+function parseTally(text,box,skipped){
+  const rows=[];
+  text.split(/\r?\n/).forEach((line,n)=>{
+    if(!line.trim())return;
+    const c=line.split('\t').map(clean);
+    const i=c.findIndex(x=>/^(DR|CR)$/i.test(x));
+    const d=day(c[0]), amt=i>0?paise(c[i-1]):null;
+    if(/(^|\d\.\s*)Date$/i.test(c[0]))return;
+    if(i<0||d==null||amt==null){skipped.push(`Tally ${box}, line ${n+1}: ${line.slice(0,80)}`);return}
+    if(c[i].toUpperCase()==='CR'){skipped.push(`Tally ${box}, line ${n+1} (CR entry, compare pannala): ${c[1]} ${c[i-1]}`);return}
+    const src=c.filter(Boolean).pop();
+    const vi=c.findIndex((x,k)=>k>1&&veh(x));
+    rows.push({date:d,name:c[1],amt,veh:vi>0?veh(c[vi]):'',type:c[i+2]||'',src:source(src)});
+  });
+  return rows;
+}
+
+function parseAsset(text,skipped){
+  const col={veh:0,name:1,date:11,src:21,type:22,amt:24,voucher:25,note:27};
+  const names={veh:'vehicle no',name:'driver name',date:'payment date',src:'payment source',type:'type',amt:'total amount',voucher:'voucher no',note:'note'};
+  const records=[];
+  let cur=null;
+  text.split(/\r?\n/).forEach(line=>{
+    if(!line.trim())return;
+    const cells=line.split('\t');
+    const head=cells.map(x=>clean(x).toLowerCase());
+    if(head.includes('vehicle no')){
+      for(const k in col){const j=head.indexOf(names[k]);if(j>=0)col[k]=j}
+      return;
+    }
+    const starts=veh(cells[0])&&cells.length>1;
+    if(starts||(cur&&cur.split('\t').length>=27)){
+      if(cur)records.push(cur);
+      cur=line;
+    }else if(cur)cur+=' '+line.trim();
+    else if(cells.length>5)skipped.push('Asset: '+line.slice(0,80));
+  });
+  if(cur)records.push(cur);
+  const rows=[];
+  records.forEach(r=>{
+    const c=r.split('\t').map(clean);
+    const d=day(c[col.date]), amt=paise(c[col.amt]);
+    if(d==null||amt==null){skipped.push('Asset (date/amount illa): '+r.slice(0,90));return}
+    rows.push({date:d,name:c[col.name],amt,veh:veh(c[col.veh]),type:c[col.type]||'',src:source(c[col.src]),voucher:c[col.voucher]||'',note:c[col.note]||''});
+  });
+  return rows;
+}
+
+function compare(asset,tally,tol){
+  const res=[];
+  const add=(status,level,a,t,remark)=>{
+    a.forEach(x=>x.used=true);t.forEach(x=>x.used=true);
+    res.push({status,level,a,t,remark});
+  };
+  const near=(a,t)=>Math.abs(a.date-t.date);
+  const pass=(status,level,test,remark)=>asset.forEach(a=>{
+    if(a.used)return;
+    const t=tally.filter(t=>!t.used&&test(a,t)).sort((x,y)=>near(a,x)-near(a,y))[0];
+    if(t)add(status,level,[a],[t],remark(a,t));
+  });
+  const sv=(a,t)=>a.veh&&a.veh===t.veh;
+
+  pass('Correct','ok',(a,t)=>sv(a,t)&&a.amt===t.amt&&a.src===t.src&&a.date===t.date,()=> 'Vehicle, amount, source, date correct');
+
+  // split payments: several entries on one side equal the total on the other
+  const groups={};
+  [['a',asset],['t',tally]].forEach(([side,list])=>list.forEach(x=>{
+    if(x.used||!x.veh)return;
+    const k=[x.veh,x.src,x.date].join('|');
+    (groups[k]=groups[k]||{a:[],t:[]})[side].push(x);
+  }));
+  const sum=l=>l.reduce((s,x)=>s+x.amt,0);
+  Object.values(groups).forEach(g=>{
+    if(g.a.length&&g.t.length&&g.a.length+g.t.length>2&&sum(g.a)===sum(g.t))
+      add('Total correct','warn',g.a,g.t,`Split entry: Asset ${g.a.length}, Tally ${g.t.length}. Total same, check pannunga`);
+  });
+
+  pass('Date different','warn',(a,t)=>sv(a,t)&&a.amt===t.amt&&a.src===t.src&&near(a,t)<=tol,(a,t)=>`Asset ${dshow(a.date)}, Tally ${dshow(t.date)}`);
+  pass('Source wrong','bad',(a,t)=>sv(a,t)&&a.amt===t.amt&&near(a,t)<=tol,(a,t)=>`Asset ${a.src}, Tally ${t.src}`);
+  pass('Amount wrong','bad',(a,t)=>sv(a,t)&&a.src===t.src&&near(a,t)<=tol,(a,t)=>`Difference ₹${money(Math.abs(a.amt-t.amt))}`);
+  pass('Check vehicle','warn',(a,t)=>a.amt===t.amt&&a.src===t.src&&near(a,t)<=tol,(a,t)=>t.veh?`Vehicle mismatch: Asset ${a.veh}, Tally ${t.veh}`:`Tally la vehicle no illa (${t.name})`);
+
+  asset.filter(x=>!x.used).forEach(a=>add('Not in Tally','bad',[a],[],'Asset la irukku, Tally la illa'));
+  tally.filter(x=>!x.used).forEach(t=>add('Not in Asset','bad',[],[t],'Tally la irukku, Asset la illa'));
+  return res;
+}
+
+let results=[],filter='All',skipped=[];
+const uniq=(l,f)=>[...new Set(l.map(f))].join(', ');
+function line(r){
+  const x=r.a.length?r.a:r.t;
+  const total=l=>l.length?money(l.reduce((s,y)=>s+y.amt,0)):'';
+  return [r.status,uniq(x,y=>y.veh||'-'),uniq(x,y=>y.name),uniq(x,y=>dshow(y.date)),total(r.a),total(r.t),uniq(r.a,y=>y.src),uniq(r.t,y=>y.src),uniq(x,y=>y.type),r.remark,uniq(r.a,y=>[y.voucher,y.note].filter(Boolean).join(' / '))];
+}
+const HEAD=['Status','Vehicle No','Name','Date','Asset ₹','Tally ₹','Asset source','Tally source','Type','Remark','Voucher / Note'];
+
+function render(){
+  const count={};results.forEach(r=>count[r.status]=(count[r.status]||0)+1);
+  $('filters').innerHTML=['All',...Object.keys(count)].map(k=>`<button class="${k===filter?'on':''}" data-f="${k}">${k} (${k==='All'?results.length:count[k]})</button>`).join('');
+  $('out').innerHTML='<tr>'+HEAD.map(h=>`<th>${h}</th>`).join('')+'</tr>'+
+    results.filter(r=>filter==='All'||r.status===filter).map(r=>`<tr class="${r.level}">`+line(r).map((v,i)=>`<td class="${i===4||i===5?'num':''}">${esc(v)}</td>`).join('')+'</tr>').join('');
+}
+
+$('go').onclick=()=>{
+  skipped=[];
+  const tally=['t1','t2','t3'].flatMap((id,i)=>parseTally($(id).value,i+1,skipped));
+  const asset=parseAsset($('as').value,skipped);
+  const box=$('summary');box.style.display='block';
+  if(!asset.length||!tally.length){
+    results=[];filter='All';render();
+    box.innerHTML='Asset data um, Tally data um paste pannunga (tab separated, Excel copy).<br>'+skipped.map(esc).join('<br>');
+    return;
+  }
+  const total=l=>money(l.reduce((s,x)=>s+x.amt,0));
+  results=compare(asset,tally,Math.max(0,+$('days').value||0));
+  filter='All';
+  box.innerHTML=`<b>Asset:</b> ${asset.length} entries, ₹${total(asset)} &nbsp; <b>Tally:</b> ${tally.length} entries, ₹${total(tally)} &nbsp; <b>Correct:</b> ${results.filter(r=>r.level==='ok').length}`+
+    (skipped.length?`<details open><summary>${skipped.length} lines compare aagala, check pannunga</summary>${skipped.map(esc).join('<br>')}</details>`:'');
+  render();
+};
+$('filters').onclick=e=>{const f=e.target.dataset.f;if(f){filter=f;render()}};
+
+$('copy').onclick=()=>{
+  if(!results.length)return alert('First Compare pannunga');
+  const bad=results.filter(r=>r.level!=='ok');
+  const text=`Sir, Tally vs Asset check report\nCorrect: ${results.length-bad.length}\nCheck panna vendiyathu: ${bad.length}\nSkipped lines: ${skipped.length}\n\n`+
+    bad.map((r,i)=>{const v=line(r);return `${i+1}. ${v[0]} | ${v[1]} | ${v[2]} | ${v[3]} | Asset ${v[4]||'-'} / Tally ${v[5]||'-'} | ${v[9]}`}).join('\n');
+  navigator.clipboard.writeText(text).then(()=>alert('Report copied'),()=>alert('Copy aagala, CSV download pannunga'));
+};
+$('csv').onclick=()=>{
+  if(!results.length)return alert('First Compare pannunga');
+  const q=v=>'"'+String(v).replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';
+  const csv='\ufeff'+[HEAD,...results.map(line)].map(r=>r.map(q).join(',')).join('\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+  a.download='tally-asset-report.csv';a.click();
+};
+$('clear').onclick=()=>{
+  if(!confirm('Ellam clear pannalama?'))return;
+  document.querySelectorAll('textarea').forEach(t=>t.value='');
+  results=[];skipped=[];$('summary').style.display='none';$('filters').innerHTML=$('out').innerHTML='';
+};
+</script>
+</body>
+</html>
