@@ -15,16 +15,20 @@ label{display:block;font-weight:600;margin-bottom:4px}
 textarea{width:100%;height:150px;border:1px solid var(--line);border-radius:6px;padding:8px;font:12px Consolas,monospace;white-space:pre}
 .asset{margin-top:12px}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+.bar label{margin:0}
 button{border:1px solid var(--blue);background:#fff;color:var(--blue);border-radius:6px;padding:8px 14px;cursor:pointer;font-weight:600}
 button.main,button.on{background:var(--blue);color:#fff}
 input,select{border:1px solid var(--line);border-radius:6px;padding:7px;background:#fff}
 #summary{border:1px solid var(--line);background:var(--soft);border-radius:6px;padding:12px;margin-bottom:10px;display:none}
+#tools,#totals{display:none}
+#totals{font-weight:600;margin-bottom:8px}
 .wrap{overflow:auto;max-height:65vh;border:1px solid var(--line);border-radius:6px}
 table{border-collapse:collapse;width:100%;white-space:nowrap}
 th,td{border-bottom:1px solid var(--line);padding:6px 9px;text-align:left}
 th{position:sticky;top:0;background:var(--soft)}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 tr.ok{background:var(--ok)}tr.warn{background:var(--warn)}tr.bad{background:var(--bad)}
+tr.total td{position:sticky;bottom:0;background:var(--soft);font-weight:700}
 @media(max-width:850px){.grid{grid-template-columns:1fr}}
 </style>
 </head>
@@ -41,15 +45,24 @@ tr.ok{background:var(--ok)}tr.warn{background:var(--warn)}tr.bad{background:var(
 
 <div class="bar">
   <button class="main" id="go">Compare</button>
-  <label for="days" style="margin:0">Date difference allowed (days)</label>
+  <label for="days">Date difference allowed (days)</label>
   <input id="days" type="number" min="0" max="10" value="1" style="width:65px">
   <button id="copy">Copy report for Sir</button>
+  <button id="img">Copy image</button>
   <button id="csv">Download CSV</button>
   <button id="clear">Clear</button>
 </div>
 
 <div id="summary"></div>
+<div class="bar" id="tools">
+  <label for="ftype">Type</label>
+  <select id="ftype"></select>
+  <label for="fnote">Voucher / Note</label>
+  <input id="fnote" type="search" placeholder="Voucher no / note type pannunga">
+  <button id="reset">Reset filters</button>
+</div>
 <div class="bar" id="filters"></div>
+<div id="totals"></div>
 <div class="wrap"><table id="out"></table></div>
 
 <script>
@@ -62,6 +75,7 @@ const money=p=>p==null?'':(p/100).toLocaleString('en-IN',{maximumFractionDigits:
 const day=s=>{const m=clean(s).match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);return m?Date.UTC(+m[3],m[2]-1,+m[1])/864e5:null};
 const dshow=d=>d==null?'':new Date(d*864e5).toISOString().slice(0,10).split('-').reverse().join('/');
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const sum=l=>l.reduce((s,x)=>s+x.amt,0);
 function source(s){
   const u=clean(s).toUpperCase();
   if(u.includes('KOTAK'))return 'KOTAK';
@@ -134,7 +148,7 @@ function compare(asset,tally,tol){
   });
   const sv=(a,t)=>a.veh&&a.veh===t.veh;
 
-  pass('Correct','ok',(a,t)=>sv(a,t)&&a.amt===t.amt&&a.src===t.src&&a.date===t.date,()=> 'Vehicle, amount, source, date correct');
+  pass('Correct','ok',(a,t)=>sv(a,t)&&a.amt===t.amt&&a.src===t.src&&a.date===t.date,()=>'Vehicle, amount, source, date correct');
 
   // split payments: several entries on one side equal the total on the other
   const groups={};
@@ -143,7 +157,6 @@ function compare(asset,tally,tol){
     const k=[x.veh,x.src,x.date].join('|');
     (groups[k]=groups[k]||{a:[],t:[]})[side].push(x);
   }));
-  const sum=l=>l.reduce((s,x)=>s+x.amt,0);
   Object.values(groups).forEach(g=>{
     if(g.a.length&&g.t.length&&g.a.length+g.t.length>2&&sum(g.a)===sum(g.t))
       add('Total correct','warn',g.a,g.t,`Split entry: Asset ${g.a.length}, Tally ${g.t.length}. Total same, check pannunga`);
@@ -159,21 +172,50 @@ function compare(asset,tally,tol){
   return res;
 }
 
-let results=[],filter='All',skipped=[];
+let results=[],filter='All',skipped=[],shown=[];
 const uniq=(l,f)=>[...new Set(l.map(f))].join(', ');
+const side=r=>r.a.length?r.a:r.t;
+const voucherNote=r=>uniq(r.a,y=>[y.voucher,y.note].filter(Boolean).join(' / '));
 function line(r){
-  const x=r.a.length?r.a:r.t;
-  const total=l=>l.length?money(l.reduce((s,y)=>s+y.amt,0)):'';
-  return [r.status,uniq(x,y=>y.veh||'-'),uniq(x,y=>y.name),uniq(x,y=>dshow(y.date)),total(r.a),total(r.t),uniq(r.a,y=>y.src),uniq(r.t,y=>y.src),uniq(x,y=>y.type),r.remark,uniq(r.a,y=>[y.voucher,y.note].filter(Boolean).join(' / '))];
+  const x=side(r);
+  const total=l=>l.length?money(sum(l)):'';
+  return [r.status,uniq(x,y=>y.veh||'-'),uniq(x,y=>y.name),uniq(x,y=>dshow(y.date)),total(r.a),total(r.t),uniq(r.a,y=>y.src),uniq(r.t,y=>y.src),uniq(x,y=>y.type),r.remark,voucherNote(r)];
 }
 const HEAD=['Status','Vehicle No','Name','Date','Asset ₹','Tally ₹','Asset source','Tally source','Type','Remark','Voucher / Note'];
 
-function render(){
-  const count={};results.forEach(r=>count[r.status]=(count[r.status]||0)+1);
-  $('filters').innerHTML=['All',...Object.keys(count)].map(k=>`<button class="${k===filter?'on':''}" data-f="${k}">${k} (${k==='All'?results.length:count[k]})</button>`).join('');
-  $('out').innerHTML='<tr>'+HEAD.map(h=>`<th>${h}</th>`).join('')+'</tr>'+
-    results.filter(r=>filter==='All'||r.status===filter).map(r=>`<tr class="${r.level}">`+line(r).map((v,i)=>`<td class="${i===4||i===5?'num':''}">${esc(v)}</td>`).join('')+'</tr>').join('');
+// Button amount: Asset amount; "Not in Asset" rows use the Tally amount
+const amount=l=>money(l.reduce((s,r)=>s+sum(side(r)),0));
+
+function fillTypes(){
+  const types=[...new Set(results.flatMap(r=>side(r).map(x=>x.type)))].sort();
+  $('ftype').innerHTML='<option value="all">All types</option>'+
+    types.map(t=>`<option value="t:${esc(t)}">${esc(t||'(blank)')}</option>`).join('');
 }
+
+function render(){
+  const type=$('ftype').value, note=$('fnote').value.trim().toLowerCase();
+  const base=results.filter(r=>
+    (type==='all'||side(r).some(x=>'t:'+x.type===type))&&
+    (!note||voucherNote(r).toLowerCase().includes(note)));
+  shown=base.filter(r=>filter==='All'||r.status===filter);
+
+  const statuses=[...new Set(results.map(r=>r.status))];
+  $('filters').innerHTML=results.length?['All',...statuses].map(k=>{
+    const l=k==='All'?base:base.filter(r=>r.status===k);
+    return `<button class="${k===filter?'on':''}" data-f="${k}">${k} (${l.length}) ₹${amount(l)}</button>`;
+  }).join(''):'';
+
+  const a=sum(shown.flatMap(r=>r.a)), t=sum(shown.flatMap(r=>r.t));
+  $('tools').style.display=results.length?'flex':'none';
+  $('totals').style.display=results.length?'block':'none';
+  $('totals').textContent=`Showing ${shown.length} rows | Asset total ₹${money(a)} | Tally total ₹${money(t)} | Difference ₹${money(Math.abs(a-t))}`;
+
+  $('out').innerHTML=results.length?'<tr>'+HEAD.map(h=>`<th>${h}</th>`).join('')+'</tr>'+
+    shown.map(r=>`<tr class="${r.level}">`+line(r).map((v,i)=>`<td class="${i===4||i===5?'num':''}">${esc(v)}</td>`).join('')+'</tr>').join('')+
+    `<tr class="total"><td colspan="4">Total</td><td class="num">${money(a)}</td><td class="num">${money(t)}</td><td colspan="5"></td></tr>`:'';
+}
+
+function resetFilters(){filter='All';$('ftype').value='all';$('fnote').value=''}
 
 $('go').onclick=()=>{
   skipped=[];
@@ -181,23 +223,71 @@ $('go').onclick=()=>{
   const asset=parseAsset($('as').value,skipped);
   const box=$('summary');box.style.display='block';
   if(!asset.length||!tally.length){
-    results=[];filter='All';render();
+    results=[];resetFilters();render();
     box.innerHTML='Asset data um, Tally data um paste pannunga (tab separated, Excel copy).<br>'+skipped.map(esc).join('<br>');
     return;
   }
-  const total=l=>money(l.reduce((s,x)=>s+x.amt,0));
   results=compare(asset,tally,Math.max(0,+$('days').value||0));
-  filter='All';
-  box.innerHTML=`<b>Asset:</b> ${asset.length} entries, ₹${total(asset)} &nbsp; <b>Tally:</b> ${tally.length} entries, ₹${total(tally)} &nbsp; <b>Correct:</b> ${results.filter(r=>r.level==='ok').length}`+
+  fillTypes();resetFilters();
+  box.innerHTML=`<b>Asset:</b> ${asset.length} entries, ₹${money(sum(asset))} &nbsp; <b>Tally:</b> ${tally.length} entries, ₹${money(sum(tally))} &nbsp; <b>Correct:</b> ${results.filter(r=>r.level==='ok').length}`+
     (skipped.length?`<details open><summary>${skipped.length} lines compare aagala, check pannunga</summary>${skipped.map(esc).join('<br>')}</details>`:'');
   render();
 };
 $('filters').onclick=e=>{const f=e.target.dataset.f;if(f){filter=f;render()}};
+$('ftype').onchange=render;
+$('fnote').oninput=render;
+$('reset').onclick=()=>{resetFilters();render()};
+
+// Draws only the rows now showing (after filters), including rows outside the scroll area
+function drawImage(){
+  const rows=[HEAD,...shown.map(line)];
+  const a=sum(shown.flatMap(r=>r.a)), t=sum(shown.flatMap(r=>r.t));
+  rows.push(['Total','','','',money(a),money(t),'','','','','']);
+  const colors={ok:'#e7f6ec',warn:'#fff4d6',bad:'#fde8e8'};
+  const font='13px "Segoe UI",sans-serif', bold='bold '+font, h=28, pad=9, top=44;
+  const cv=document.createElement('canvas'), g=cv.getContext('2d');
+  g.font=bold;
+  const w=HEAD.map((_,i)=>Math.ceil(Math.max(...rows.map(r=>g.measureText(r[i]).width)))+pad*2);
+  const title=`${filter} - ${$('totals').textContent}`;
+  const W=Math.max(w.reduce((x,y)=>x+y,0),Math.ceil(g.measureText(title).width)+pad*2), H=top+rows.length*h;
+  const scale=Math.min(2,30000/H,30000/W);
+  cv.width=W*scale;cv.height=H*scale;g.scale(scale,scale);
+  g.fillStyle='#fff';g.fillRect(0,0,W,H);
+  g.textBaseline='middle';g.font=bold;g.fillStyle='#17202a';
+  g.fillText(title,pad,top/2);
+  rows.forEach((r,n)=>{
+    const y=top+n*h, edge=n===0||n===rows.length-1;
+    g.fillStyle=edge?'#f6f8fa':colors[shown[n-1].level];g.fillRect(0,y,W,h);
+    g.fillStyle='#d9e0e7';g.fillRect(0,y+h-1,W,1);
+    g.fillStyle='#17202a';g.font=edge?bold:font;
+    let x=0;
+    r.forEach((v,i)=>{
+      const right=n>0&&(i===4||i===5);
+      g.textAlign=right?'right':'left';
+      g.fillText(v,right?x+w[i]-pad:x+pad,y+h/2);
+      x+=w[i];
+    });
+    g.textAlign='left';
+  });
+  return cv;
+}
+$('img').onclick=()=>{
+  if(!shown.length)return alert('Image ku rows illa. Compare pannunga / filter check pannunga');
+  const png=new Promise(res=>drawImage().toBlob(res,'image/png'));
+  const save=()=>png.then(b=>{
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(b);a.download='tally-asset-report.png';a.click();
+    alert('Copy aagala, image download aayiduchu');
+  });
+  try{
+    navigator.clipboard.write([new ClipboardItem({'image/png':png})]).then(()=>alert(`Image copied (${shown.length} rows). Ctrl+V pannunga`),save);
+  }catch(e){save()}
+};
 
 $('copy').onclick=()=>{
   if(!results.length)return alert('First Compare pannunga');
   const bad=results.filter(r=>r.level!=='ok');
-  const text=`Sir, Tally vs Asset check report\nCorrect: ${results.length-bad.length}\nCheck panna vendiyathu: ${bad.length}\nSkipped lines: ${skipped.length}\n\n`+
+  const text=`Sir, Tally vs Asset check report\nCorrect: ${results.length-bad.length}\nCheck panna vendiyathu: ${bad.length} (₹${amount(bad)})\nSkipped lines: ${skipped.length}\n\n`+
     bad.map((r,i)=>{const v=line(r);return `${i+1}. ${v[0]} | ${v[1]} | ${v[2]} | ${v[3]} | Asset ${v[4]||'-'} / Tally ${v[5]||'-'} | ${v[9]}`}).join('\n');
   navigator.clipboard.writeText(text).then(()=>alert('Report copied'),()=>alert('Copy aagala, CSV download pannunga'));
 };
@@ -212,7 +302,7 @@ $('csv').onclick=()=>{
 $('clear').onclick=()=>{
   if(!confirm('Ellam clear pannalama?'))return;
   document.querySelectorAll('textarea').forEach(t=>t.value='');
-  results=[];skipped=[];$('summary').style.display='none';$('filters').innerHTML=$('out').innerHTML='';
+  results=[];skipped=[];resetFilters();render();$('summary').style.display='none';
 };
 </script>
 </body>
